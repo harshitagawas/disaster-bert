@@ -263,15 +263,78 @@ def extract_ner_location_and_geocode(text: str, fallback_idx: int = 0) -> dict:
         "longitude": round(pool_item["lng"] + jitter_lng, 4)
     }
 
-def calculate_severity(disaster_type: str, confidence_score: float) -> str:
+def extract_max_magnitude(text: str) -> Optional[float]:
+    """Extracts maximum earthquake magnitude mentioned in text (handles spaced decimals like '4 . 9')."""
+    normalized = re.sub(r'(\d)\s*\.\s*(\d)', r'\1.\2', text.lower())
+    magnitudes = []
+
+    for match in re.finditer(r'\b(?:magnitude|mag|richter)\s*[:\-]?\s*(\d+(?:\.\d+)?)(?:\s*(?:and|to|-|,)\s*(\d+(?:\.\d+)?))?', normalized):
+        for val in match.groups():
+            if val:
+                num = float(val)
+                if 0 < num <= 10:
+                    magnitudes.append(num)
+
+    for match in re.finditer(r'(\d+(?:\.\d+)?)\s*[-\s]*(?:magnitude|on the richter)\b', normalized):
+        num = float(match.group(1))
+        if 0 < num <= 10:
+            magnitudes.append(num)
+
+    for match in re.finditer(r'\bm\s*(\d+\.\d+)\b', normalized):
+        num = float(match.group(1))
+        if 0 < num <= 10:
+            magnitudes.append(num)
+
+    return max(magnitudes) if magnitudes else None
+
+
+def calculate_severity(disaster_type: str, confidence_score: float, text: str = "") -> str:
     """Calculates hazard severity level (Critical, High, Moderate, Low)."""
-    critical_types = ["Flood", "Earthquake", "Cyclone", "Tsunami", "Wildfire & Fire", "Cloudburst", "Landslide"]
-    
-    if disaster_type in critical_types and confidence_score >= 0.80:
+    cat = (disaster_type or "").lower()
+    if not cat or cat == "other" or "non-disaster" in cat:
+        return "Low"
+
+    lower_text = text.lower()
+    has_critical_impact = bool(
+        re.search(r'\b(killed|dead|deaths|death toll|fatal|fatalities|casualties|devastat\w*|destroyed|catastrophic|mass evacuation|red alert|landfall|dam burst|tsunami warning|state of emergency)\b', lower_text)
+        or re.search(r'\b(building|bridge|roof|wall|structure|mine|tunnel|dam|house|homes)\s+collaps\w*', lower_text)
+    )
+    has_high_impact = bool(
+        re.search(r'\b(warning|orange alert|high alert|evacuat\w*|injured|submerged|inundat\w*|stranded|damage[ds]?|heavy rain\w*|overflow\w*|severe|raging|intense|strong tremor\w*|aftershock\w*|jolt\w*|cloudburst|landslide)\b', lower_text)
+    )
+    has_moderate_impact = bool(
+        re.search(r'\b(yellow alert|watch|advisory|isolated|moderate|rescue|precaution|tremor\w*|alert)\b', lower_text)
+    )
+
+    if has_critical_impact:
         return "Critical"
-    elif confidence_score >= 0.70:
+
+    if "earthquake" in cat or "quake" in cat:
+        max_mag = extract_max_magnitude(lower_text)
+        if max_mag is not None:
+            if max_mag >= 6.0:
+                return "Critical"
+            if max_mag >= 4.5:
+                return "High"
+            if max_mag >= 3.0:
+                return "High" if has_high_impact else "Moderate"
+            return "Moderate" if has_high_impact else "Low"
+
+    if has_high_impact:
         return "High"
-    elif confidence_score >= 0.50:
+
+    major_hazards = [
+        "flood", "earthquake", "cyclone", "tsunami", "wildfire", "fire",
+        "volcan", "landslide", "cloudburst", "severe weather", "storm"
+    ]
+    if any(h in cat for h in major_hazards):
+        if confidence_score >= 0.90:
+            return "High"
+        if confidence_score >= 0.65 or has_moderate_impact:
+            return "Moderate"
+        return "Low"
+
+    if has_moderate_impact or confidence_score >= 0.70:
         return "Moderate"
     return "Low"
 
@@ -314,7 +377,7 @@ def predict_text(text: str, fallback_idx: int = 0):
     
     # Run NER & Geocoding
     geo_data = extract_ner_location_and_geocode(clean_input, fallback_idx)
-    severity = calculate_severity(predicted_class, confidence_val)
+    severity = calculate_severity(predicted_class, confidence_val, clean_input)
     
     return {
         "disaster_type": predicted_class,

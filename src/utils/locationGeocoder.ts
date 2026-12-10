@@ -312,23 +312,124 @@ export const FALLBACK_LOCATIONS_POOL: GeoLocation[] = [
 ];
 
 /**
+ * Extracts maximum earthquake magnitude mentioned in text (handles spaced decimals like "4 . 9").
+ */
+function extractMaxMagnitude(text: string): number | null {
+  const normalized = text.replace(/(\d)\s*\.\s*(\d)/g, '$1.$2');
+  const magnitudes: number[] = [];
+
+  const prefixRegex = /\b(?:magnitude|mag|richter)\s*[:\-]?\s*(\d+(?:\.\d+)?)(?:\s*(?:and|to|-|,)\s*(\d+(?:\.\d+)?))?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = prefixRegex.exec(normalized)) !== null) {
+    for (const val of [match[1], match[2]]) {
+      if (val) {
+        const num = parseFloat(val);
+        if (!Number.isNaN(num) && num > 0 && num <= 10) magnitudes.push(num);
+      }
+    }
+  }
+
+  const suffixRegex = /(\d+(?:\.\d+)?)\s*[-\s]*(?:magnitude|on the richter)\b/gi;
+  while ((match = suffixRegex.exec(normalized)) !== null) {
+    const num = parseFloat(match[1]);
+    if (!Number.isNaN(num) && num > 0 && num <= 10) magnitudes.push(num);
+  }
+
+  const shortMRegex = /\bm\s*(\d+\.\d+)\b/gi;
+  while ((match = shortMRegex.exec(normalized)) !== null) {
+    const num = parseFloat(match[1]);
+    if (!Number.isNaN(num) && num > 0 && num <= 10) magnitudes.push(num);
+  }
+
+  return magnitudes.length > 0 ? Math.max(...magnitudes) : null;
+}
+
+/**
+ * Calculates disaster severity using category, confidence, hazard metrics (e.g. earthquake magnitude),
+ * and contextual impact indicators so non-disasters aren't inflated and real disasters aren't downgraded to Low.
+ */
+export function calculateSeverity(
+  text: string,
+  disasterType: string = 'Other',
+  confidenceScore: number = 0.5
+): 'Critical' | 'High' | 'Moderate' | 'Low' {
+  const lowerText = text.toLowerCase();
+  const cat = (disasterType || '').toLowerCase();
+
+  // 1. Non-disasters and unclassified articles must never be escalated to Critical/High
+  if (!cat || cat === 'other' || cat.includes('non-disaster')) {
+    return 'Low';
+  }
+
+  const hasCriticalImpact =
+    /\b(killed|dead|deaths|death toll|fatal|fatalities|casualties|devastat\w*|destroyed|catastrophic|mass evacuation|red alert|landfall|dam burst|tsunami warning|state of emergency)\b/i.test(lowerText) ||
+    /\b(building|bridge|roof|wall|structure|mine|tunnel|dam|house|homes)\s+collaps\w*/i.test(lowerText);
+
+  const hasHighImpact =
+    /\b(warning|orange alert|high alert|evacuat\w*|injured|submerged|inundat\w*|stranded|damage[ds]?|heavy rain\w*|overflow\w*|severe|raging|intense|strong tremor\w*|aftershock\w*|jolt\w*|cloudburst|landslide)\b/i.test(lowerText);
+
+  const hasModerateImpact =
+    /\b(yellow alert|watch|advisory|isolated|moderate|rescue|precaution|tremor\w*|alert)\b/i.test(lowerText);
+
+  if (hasCriticalImpact) {
+    return 'Critical';
+  }
+
+  // 2. Earthquake-specific magnitude scaling
+  if (cat.includes('earthquake') || cat.includes('quake')) {
+    const maxMag = extractMaxMagnitude(lowerText);
+    if (maxMag !== null) {
+      if (maxMag >= 6.0) return 'Critical';
+      if (maxMag >= 4.5) return 'High';
+      if (maxMag >= 3.0) return hasHighImpact ? 'High' : 'Moderate';
+      return hasHighImpact ? 'Moderate' : 'Low';
+    }
+  }
+
+  if (hasHighImpact) {
+    return 'High';
+  }
+
+  // 3. Baseline by disaster category + confidence so real disasters don't silently drop to Low
+  const majorHazard =
+    cat.includes('flood') ||
+    cat.includes('earthquake') ||
+    cat.includes('cyclone') ||
+    cat.includes('tsunami') ||
+    cat.includes('wildfire') ||
+    cat.includes('fire') ||
+    cat.includes('volcan') ||
+    cat.includes('landslide') ||
+    cat.includes('cloudburst') ||
+    cat.includes('severe weather') ||
+    cat.includes('storm');
+
+  if (majorHazard) {
+    if (confidenceScore >= 0.90) return 'High';
+    if (confidenceScore >= 0.65 || hasModerateImpact) return 'Moderate';
+    return 'Low';
+  }
+
+  if (hasModerateImpact || confidenceScore >= 0.70) {
+    return 'Moderate';
+  }
+
+  return 'Low';
+}
+
+/**
  * Extracts location, state, district, and coordinates from news text using Spatial NER.
  * Adds intelligent micro-jitter so multiple articles referring to the same state/district don't overlap completely on the map.
  */
-export function extractLocationAndGeocode(title: string, description: string = '', index: number = 0): GeocodedResult {
+export function extractLocationAndGeocode(
+  title: string,
+  description: string = '',
+  index: number = 0,
+  disasterType: string = 'Other',
+  confidenceScore: number = 0.5
+): GeocodedResult {
   const combinedText = `${title} ${description}`.toLowerCase();
-
-  // Determine severity based on contextual indicators in the text
-  let severity: 'Critical' | 'High' | 'Moderate' | 'Low' = 'Moderate';
-  if (/\b(killed|dead|death|fatal|fatalities|casualties|devastat|destroyed|massive|emergency|red alert|landfall|collapse)\b/i.test(combinedText)) {
-    severity = 'Critical';
-  } else if (/\b(warning|orange alert|alert|injured|submerged|inundated|stranded|damage|heavy rain|overflow)\b/i.test(combinedText)) {
-    severity = 'High';
-  } else if (/\b(yellow alert|watch|advisory|isolated|moderate|rescue|precaution)\b/i.test(combinedText)) {
-    severity = 'Moderate';
-  } else {
-    severity = 'Low';
-  }
+  const severity = calculateSeverity(combinedText, disasterType, confidenceScore);
 
   // 1. Search for matching locations (Districts / Cities first, then States)
   // Sort keys by length descending to match more specific names first (e.g., "Himachal Pradesh" before "Himachal")

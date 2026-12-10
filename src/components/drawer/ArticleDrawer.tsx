@@ -17,6 +17,8 @@ export const ArticleDrawer: React.FC<ArticleDrawerProps> = ({ article, onClose }
     ? article.confidence_percent
     : Math.round((article.confidenceScore || article.confidence || 0.85) * 100);
 
+  const isBertClassified = article.matchedKeywords?.some((k) => k.startsWith('BERT AI')) ?? false;
+
   const formatDate = (isoString: string) => {
     try {
       const date = new Date(isoString);
@@ -84,8 +86,12 @@ export const ArticleDrawer: React.FC<ArticleDrawerProps> = ({ article, onClose }
                   {article.severity || 'Moderate'} Severity
                 </span>
 
-                <span className="px-2 py-0.5 text-[11px] font-mono font-semibold bg-emerald-50 text-emerald-800 rounded border border-emerald-200">
-                  BERT AI Active
+                <span className={`px-2 py-0.5 text-[11px] font-mono font-semibold rounded border ${
+                  isBertClassified
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                }`}>
+                  {isBertClassified ? 'BERT AI Active' : 'Rule-Based Fallback'}
                 </span>
               </div>
 
@@ -120,11 +126,15 @@ export const ArticleDrawer: React.FC<ArticleDrawerProps> = ({ article, onClose }
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-2">
                   <Cpu className="w-4 h-4 text-blue-600" />
-                  <h3 className="text-xs font-bold text-slate-900">Fine-Tuned BERT Model Intelligence</h3>
+                  <h3 className="text-xs font-bold text-slate-900">
+                    {isBertClassified ? 'Fine-Tuned BERT Model Intelligence' : 'Rule-Based Classifier Intelligence'}
+                  </h3>
                 </div>
-                <span className="text-[11px] font-mono text-emerald-700 font-bold flex items-center space-x-1">
-                  <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-emerald-600" />
-                  Classified (harry2708/disaster-bert)
+                <span className={`text-[11px] font-mono font-bold flex items-center space-x-1 ${
+                  isBertClassified ? 'text-emerald-700' : 'text-amber-700'
+                }`}>
+                  <CheckCircle2 className={`w-3.5 h-3.5 mr-1 ${isBertClassified ? 'text-emerald-600' : 'text-amber-600'}`} />
+                  {isBertClassified ? 'Classified (harry2708/disaster-bert)' : 'Rule-Based Fallback (BERT Offline)'}
                 </span>
               </div>
 

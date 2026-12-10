@@ -59,7 +59,7 @@ async function fetchGdeltFallback(): Promise<RssFetchResponse> {
     const classification = classifyDisaster(title, title);
     
     // Extract exact State, District, and Geocoordinates via Spatial NER
-    const geo = extractLocationAndGeocode(title, title, index);
+    const geo = extractLocationAndGeocode(title, title, index, classification.category, classification.confidence);
 
     return {
       id: item.url || `gdelt-fb-${index}-${Date.now()}`,
@@ -111,8 +111,15 @@ export async function fetchDisasterFeed(): Promise<RssFetchResponse> {
         const validItems = data.items.filter((item: any) => isStrictEnglishArticle(item.title || '', item.source || ''));
 
         const articles: DisasterArticle[] = validItems.map((item: any, idx: number) => {
-          const bertClass = item.disasterType || item.disaster_type || 'General & Other Disaster';
-          const confidence = item.confidenceScore !== undefined ? item.confidenceScore : (item.confidence !== undefined ? item.confidence : 0.85);
+          const hasBackendClassification = Boolean(item.disasterType || item.disaster_type);
+          const fallbackClassification = hasBackendClassification
+            ? null
+            : classifyDisaster(item.title || '', item.description || item.title || '');
+
+          const bertClass = item.disasterType || item.disaster_type || fallbackClassification!.category;
+          const confidence = item.confidenceScore !== undefined
+            ? item.confidenceScore
+            : (item.confidence !== undefined ? item.confidence : fallbackClassification!.confidence);
           const confidencePct = item.confidence_percent !== undefined ? item.confidence_percent : Math.round(confidence * 100);
           
           // If backend didn't geocode or returned general coordinates, compute precise state/district geocoding
@@ -123,8 +130,8 @@ export async function fetchDisasterFeed(): Promise<RssFetchResponse> {
           let district = item.district;
           let severity = item.severity;
 
-          if (!lat || !lng || !loc || loc === 'India') {
-            const geo = extractLocationAndGeocode(item.title || '', item.description || '', idx);
+          if (!lat || !lng || !loc || loc === 'India' || !severity) {
+            const geo = extractLocationAndGeocode(item.title || '', item.description || '', idx, bertClass, confidence);
             lat = lat || geo.latitude;
             lng = lng || geo.longitude;
             loc = loc && loc !== 'India' ? loc : geo.location;
@@ -145,7 +152,9 @@ export async function fetchDisasterFeed(): Promise<RssFetchResponse> {
             imageUrl: item.imageUrl,
             disasterType: bertClass,
             disaster_type: bertClass,
-            matchedKeywords: item.matchedKeywords || [`BERT AI (${confidencePct}%)`],
+            matchedKeywords: item.matchedKeywords || (hasBackendClassification
+              ? [`BERT AI (${confidencePct}%)`]
+              : fallbackClassification!.matchedKeywords),
             confidenceScore: confidence,
             confidence_percent: confidencePct,
             location: loc,
