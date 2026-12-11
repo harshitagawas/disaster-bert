@@ -34,11 +34,18 @@ function isStrictEnglishArticle(title: string, domain: string = ''): boolean {
   return (asciiCount / title.length) >= 0.85;
 }
 
+let activeFeedPromise: Promise<RssFetchResponse> | null = null;
+
 /**
- * Direct client-side GDELT DOC 2.0 API fallback if backend proxy server is unreachable.
+ * Direct client-side GDELT DOC 2.0 API fetch when backend proxy is unreachable.
+ * Retries once on 429 rate-limit so first load succeeds reliably.
  */
 async function fetchGdeltFallback(): Promise<RssFetchResponse> {
-  const response = await fetch(GDELT_API_URL);
+  let response = await fetch(GDELT_API_URL);
+  if (response.status === 429) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    response = await fetch(GDELT_API_URL);
+  }
   
   if (!response.ok) {
     throw new Error(`HTTP error fetching GDELT API! status: ${response.status}`);
@@ -93,16 +100,22 @@ async function fetchGdeltFallback(): Promise<RssFetchResponse> {
 }
 
 /**
- * Main service method to fetch real-time disaster news from GDELT + fine-tuned BERT backend.
+ * Main service method to fetch real-time disaster news from GDELT (via backend /api/gdelt or direct GDELT API).
+ * Deduplicates concurrent in-flight calls (e.g., React StrictMode double-mount) to prevent GDELT 429 errors.
  */
 export async function fetchDisasterFeed(): Promise<RssFetchResponse> {
-  try {
-    // Fetch from FastAPI backend (/api/rss) which ingests GDELT and predicts with fine-tuned BERT
-    const response = await fetch('/api/rss', {
-      headers: {
-        'Accept': 'application/json',
-      },
-    });
+  if (activeFeedPromise) {
+    return activeFeedPromise;
+  }
+
+  activeFeedPromise = (async () => {
+    try {
+      // Fetch from backend GDELT endpoint (/api/gdelt)
+      const response = await fetch('/api/gdelt', {
+        headers: {
+          'Accept': 'application/json',
+        },
+      });
 
     if (response.ok) {
       const data = await response.json();
@@ -175,10 +188,15 @@ export async function fetchDisasterFeed(): Promise<RssFetchResponse> {
       }
     }
     
-    console.warn('Backend GDELT-BERT proxy unreachable. Switching to direct GDELT API fallback...');
-    return await fetchGdeltFallback();
-  } catch (err) {
-    console.warn('Error connecting to backend GDELT-BERT proxy:', err);
-    return await fetchGdeltFallback();
-  }
+      console.warn('Backend GDELT proxy unreachable. Switching to direct GDELT API...');
+      return await fetchGdeltFallback();
+    } catch (err) {
+      console.warn('Error connecting to backend GDELT proxy:', err);
+      return await fetchGdeltFallback();
+    }
+  })().finally(() => {
+    activeFeedPromise = null;
+  });
+
+  return activeFeedPromise;
 }

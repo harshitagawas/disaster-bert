@@ -34,7 +34,7 @@ export function useDisasterFeed() {
       setLastUpdated(new Date());
     } catch (err: any) {
       console.error('Failed to load disaster feed:', err);
-      setError(err.message || 'Failed to fetch live RSS feed');
+      setError(err.message || 'Failed to fetch live GDELT feed');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);

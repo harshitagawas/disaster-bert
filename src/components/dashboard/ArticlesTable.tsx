@@ -1,7 +1,7 @@
 import React from 'react';
 import { DisasterArticle, FilterOptions } from '../../types/disaster';
 import { getCategoryBadgeStyle } from '../../utils/disasterClassifier';
-import { Search, Filter, ArrowUpDown, Eye, Clock, Building2, MapPin, Gauge, ShieldAlert } from 'lucide-react';
+import { Search, Filter, ArrowUpDown, Eye, Building2, MapPin, Gauge, ShieldAlert } from 'lucide-react';
 
 interface ArticlesTableProps {
   articles: DisasterArticle[];
@@ -18,25 +18,6 @@ export const ArticlesTable: React.FC<ArticlesTableProps> = ({
   setFilters,
   onSelectArticle,
 }) => {
-  const formatTime = (isoString: string) => {
-    try {
-      const date = new Date(isoString);
-      const now = new Date();
-      const diffMinutes = Math.floor((now.getTime() - date.getTime()) / (1000 * 60));
-
-      if (diffMinutes < 60) {
-        return `${Math.max(1, diffMinutes)}m ago`;
-      }
-      const diffHours = Math.floor(diffMinutes / 60);
-      if (diffHours < 24) {
-        return `${diffHours}h ago`;
-      }
-      return date.toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    } catch (e) {
-      return 'Recent';
-    }
-  };
-
   const getSeverityBadge = (severity?: string) => {
     switch (severity) {
       case 'Critical':
@@ -136,12 +117,6 @@ export const ArticlesTable: React.FC<ArticlesTableProps> = ({
         <table className="w-full text-left text-xs border-collapse">
           <thead>
             <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200 uppercase tracking-wider text-[11px]">
-              <th className="py-3.5 px-4 w-[100px]">
-                <div className="flex items-center space-x-1">
-                  <Clock className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Time</span>
-                </div>
-              </th>
               <th className="py-3.5 px-4 w-[140px]">
                 <div className="flex items-center space-x-1">
                   <Building2 className="w-3.5 h-3.5 text-slate-400" />
@@ -169,7 +144,7 @@ export const ArticlesTable: React.FC<ArticlesTableProps> = ({
           <tbody className="divide-y divide-slate-200/80 font-normal text-slate-800">
             {articles.length === 0 ? (
               <tr>
-                <td colSpan={8} className="py-12 text-center text-slate-500 font-sans">
+                <td colSpan={7} className="py-12 text-center text-slate-500 font-sans">
                   No matching disaster incident reports found. Try adjusting your search filters.
                 </td>
               </tr>
@@ -185,11 +160,6 @@ export const ArticlesTable: React.FC<ArticlesTableProps> = ({
                     onClick={() => onSelectArticle(article)}
                     className="hover:bg-slate-50 transition-colors cursor-pointer group"
                   >
-                    {/* Time */}
-                    <td className="py-3.5 px-4 font-mono text-slate-500 whitespace-nowrap">
-                      {formatTime(article.isoDate)}
-                    </td>
-
                     {/* Source */}
                     <td className="py-3.5 px-4 font-semibold text-slate-700 truncate max-w-[130px]">
                       {article.source}

@@ -1,5 +1,10 @@
 import express from 'express';
 import cors from 'cors';
+import https from 'node:https';
+import dns from 'node:dns';
+
+// Prefer IPv4 first on Windows to avoid Node undici/IPv6 "fetch failed" timeouts
+dns.setDefaultResultOrder('ipv4first');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -7,6 +12,13 @@ const PORT = process.env.PORT || 3001;
 const GDELT_API_URL = 'https://api.gdeltproject.org/api/v2/doc/doc?query=' + 
   encodeURIComponent('(flood OR earthquake OR cyclone OR hurricane OR wildfire OR landslide OR tsunami OR drought OR "heat wave" OR cloudburst OR disaster) India sourcelang:english') +
   '&mode=ArtList&maxrecords=50&format=json&sort=DateDesc';
+
+const CACHE_TTL_MS = 60 * 1000;
+let gdeltCache = {
+  payload: null,
+  timestamp: 0,
+};
+let inFlightGdeltPromise = null;
 
 app.use(cors());
 app.use(express.json());
@@ -49,57 +61,132 @@ function parseGdeltDate(dateStr) {
   }
 }
 
-app.get('/api/rss', async (req, res) => {
-  try {
-    const response = await fetch(GDELT_API_URL, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+function requestGdeltJson(url, timeoutMs = 12000) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        family: 4,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Accept': 'application/json',
+        },
+      },
+      (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          raw += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+            try {
+              resolve(JSON.parse(raw));
+            } catch (parseErr) {
+              reject(new Error(`Invalid JSON from GDELT: ${parseErr.message}`));
+            }
+          } else {
+            const err = new Error(`GDELT API responded with HTTP status ${res.statusCode}`);
+            err.statusCode = res.statusCode;
+            reject(err);
+          }
+        });
       }
-    });
+    );
 
-    if (!response.ok) {
-      throw new Error(`GDELT API responded with HTTP status ${response.status}`);
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`GDELT request timed out after ${timeoutMs}ms`));
+    });
+    req.on('error', reject);
+  });
+}
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchGdeltArticlesWithDedup() {
+  const now = Date.now();
+  if (gdeltCache.payload && now - gdeltCache.timestamp < CACHE_TTL_MS) {
+    return gdeltCache.payload;
+  }
+
+  if (inFlightGdeltPromise) {
+    return inFlightGdeltPromise;
+  }
+
+  inFlightGdeltPromise = (async () => {
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (attempt > 0) {
+          await delay(attempt === 1 ? 1200 : 2500);
+        }
+
+        const data = await requestGdeltJson(GDELT_API_URL);
+        const rawArticles = data.articles || [];
+        const filtered = rawArticles.filter((a) => isStrictEnglish(a.title || '', a.domain || a.source || ''));
+
+        const articles = filtered.map((item, index) => {
+          const title = item.title || 'Untitled Disaster Incident';
+          const source = item.domain || item.source || 'Global News';
+          const dates = parseGdeltDate(item.seendate);
+
+          return {
+            id: item.url || `gdelt-node-${index}-${Date.now()}`,
+            title,
+            link: item.url || '#',
+            pubDate: dates.pubDate,
+            isoDate: dates.isoDate,
+            source,
+            creator: source,
+            description: title,
+            imageUrl: item.socialimage || null,
+            contentRaw: title,
+          };
+        });
+
+        const payload = {
+          status: 'ok',
+          feedTitle: 'GDELT 2.0 Live Disaster Intelligence Feed',
+          lastFetched: new Date().toISOString(),
+          totalArticles: articles.length,
+          items: articles,
+        };
+
+        gdeltCache = { payload, timestamp: Date.now() };
+        return payload;
+      } catch (err) {
+        lastError = err;
+      }
     }
 
-    const data = await response.json();
-    const rawArticles = data.articles || [];
-    const filtered = rawArticles.filter(a => isStrictEnglish(a.title || '', a.domain || a.source || ''));
+    if (gdeltCache.payload) {
+      return gdeltCache.payload;
+    }
+    throw lastError || new Error('Unknown GDELT fetch error');
+  })().finally(() => {
+    inFlightGdeltPromise = null;
+  });
 
-    const articles = filtered.map((item, index) => {
-      const title = item.title || 'Untitled Disaster Incident';
-      const source = item.domain || item.source || 'Global News';
-      const dates = parseGdeltDate(item.seendate);
+  return inFlightGdeltPromise;
+}
 
-      return {
-        id: item.url || `gdelt-node-${index}-${Date.now()}`,
-        title,
-        link: item.url || '#',
-        pubDate: dates.pubDate,
-        isoDate: dates.isoDate,
-        source,
-        creator: source,
-        description: title,
-        imageUrl: item.socialimage || null,
-        contentRaw: title,
-      };
-    });
-
-    res.json({
-      status: 'ok',
-      feedTitle: 'GDELT 2.0 Live Disaster Intelligence Feed',
-      lastFetched: new Date().toISOString(),
-      totalArticles: articles.length,
-      items: articles,
-    });
+async function handleGdeltFeed(req, res) {
+  try {
+    const payload = await fetchGdeltArticlesWithDedup();
+    res.json(payload);
   } catch (error) {
-    console.error('[server] Error fetching GDELT feed:', error.message);
-    res.status(500).json({
+    const detail = error?.cause?.message || error?.message || 'Unknown error';
+    console.error('[server] Error fetching GDELT feed:', detail);
+    res.status(502).json({
       status: 'error',
       message: 'Failed to fetch live disaster feed from GDELT',
-      error: error.message,
+      error: detail,
     });
   }
-});
+}
+
+app.get('/api/gdelt', handleGdeltFeed);
+app.get('/api/rss', handleGdeltFeed);
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'healthy', service: 'GDELT 2.0 Feed Proxy', timestamp: new Date().toISOString() });

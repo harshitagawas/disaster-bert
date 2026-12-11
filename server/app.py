@@ -476,6 +476,7 @@ def predict_endpoint(req: PredictRequest):
         input_text = f"{t}. {d}".strip()
     return predict_text(input_text)
 
+@app.get("/api/gdelt")
 @app.get("/api/rss")
 def get_disaster_news():
     if not model_loaded:
